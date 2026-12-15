@@ -1,0 +1,25 @@
+{
+  "name": "zk-offline-cash",
+  "version": "1.0.0",
+  "description": "Minimal Chaumian offline cash protocol prototype using Circom 2.x, circomlib (Poseidon), snarkjs (Groth16), and Hardhat (Solidity 0.8.24)",
+  "scripts": {
+    "build:circuits": "bash scripts/build-circuits.sh",
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "deploy:base-sepolia": "hardhat run scripts/deploy.js --network baseSepolia",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build"
+  },
+  "dependencies": {
+    "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
+    "dotenv": "^18.0.10",
+    "snarkjs": "^0.8.0"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^6.1.2",
+    "hardhat": "^2.30.0"
+  }
+}

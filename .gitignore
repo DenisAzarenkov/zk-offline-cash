@@ -1,0 +1,26 @@
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Hardhat & Circom intermediate build outputs
+cache/
+artifacts/
+build/
+
+# Frontend production bundle
+frontend/dist/
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Note: Precompiled browser circuit artifacts in frontend/public/circuits/
+# (*.wasm, *_final.zkey, *_vkey.json) and frontend/public/snarkjs.min.js are
+# intentionally tracked so users can run the PWA and benchmarks without installing Circom.
