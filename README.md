@@ -67,32 +67,53 @@ flowchart LR
 
 ## Protocol Math & Cryptographic Design
 
+## Protocol Math & Cryptographic Design
+
 ### 1. Field Equations (BN254 Scalar Field)
 
 All arithmetic inside the circuits and on-chain recovery operates modulo the BN254 scalar field order:
 
-$$R = 21888242871839275222246405745257275088548364400416034343698204186575808495617$$
+```math
+R = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+```
 
-- **Note Commitment (`mintNote`)**: Alice samples secret randomness $s, a \leftarrow \mathbb{F}_R^*$, encodes her Ethereum address as $b = \text{uint160}(\text{address}_{\text{Alice}}) \in \mathbb{F}_R$, and inserts leaf $C$ into the current epoch's Note Merkle Tree:
-  $$C = \text{Poseidon}_3(s, a, b)$$
-- **Deterministic Nullifier**:
-  $$\text{nullifier} = \text{Poseidon}_2(s, C)$$
-- **Direct 1-Hop Spend Challenge & Chaumian Linear Equation (`redeemNote`)**: Given a recipient address and fresh `nonce`:
-  $$x = \text{keccak256}(\text{abi.encodePacked}(\text{recipient}, \text{nonce})) \bmod R$$
-  $$y = a \cdot x + b \pmod R$$
-  A single honest redemption reveals only one point $(x, y)$ on the secret line $L(X) = aX + b$. Because $a$ is uniform in $\mathbb{F}_R^*$, $(x, y)$ is information-theoretically independent of Alice's identity $b$.
-- **Algebraic Cheater Recovery on Double-Spend (`_recoverCheater`)**: If the same nullifier is redeemed with two distinct challenges $(x_1, y_1)$ and $(x_2, y_2)$ where $x_1 \neq x_2$, `OfflineCash.sol` solves the two-point linear system over $\mathbb{F}_R$ using Fermat's Little Theorem ($(x_2 - x_1)^{-1} \equiv (x_2 - x_1)^{R - 2} \pmod R$):
-  $$a = (y_2 - y_1) \cdot (x_2 - x_1)^{-1} \bmod R, \qquad b = (y_1 - a \cdot x_1) \bmod R$$
-  $$\text{cheater} = \text{address}(\text{uint160}(b))$$
-- **2-Hop Anonymous Chaining (`redeemChain`)**:
+- **Note Commitment (`mintNote`):** Alice samples secret randomness $`s, a \leftarrow \mathbb{F}_R^*`$, encodes her Ethereum address as $`b = \text{uint160}(\text{address}_{\text{Alice}}) \in \mathbb{F}_R`$, and inserts leaf $C$ into the current epoch's Note Merkle Tree: $`C = \text{Poseidon}_3(s, a, b)`$
+- **Deterministic Nullifier:** $`\text{nullifier} = \text{Poseidon}_2(s, C)`$
+- **Direct 1-Hop Spend Challenge & Chaumian Linear Equation (`redeemNote`):** Given a recipient address and fresh `nonce`:
+
+  ```math
+  x = \text{keccak256}(\text{abi.encodePacked}(\text{recipient}, \text{nonce})) \bmod R, \qquad y = a \cdot x + b \pmod{R}
+  ```
+
+  A single honest redemption reveals only one point $(x, y)$ on the secret line $L(X) = aX + b$. Because $a$ is uniform in $`\mathbb{F}_R^*`$, $(x, y)$ is information-theoretically independent of Alice's identity $b$.
+- **Algebraic Cheater Recovery on Double-Spend (`_recoverCheater`):** If the same nullifier is redeemed with two distinct challenges $`(x_1, y_1)`$ and $`(x_2, y_2)`$ where $`x_1 \neq x_2`$, `OfflineCash.sol` solves the two-point linear system over $`\mathbb{F}_R`$ using Fermat's Little Theorem ($`(x_2 - x_1)^{-1} \equiv (x_2 - x_1)^{R - 2} \pmod{R}`$):
+
+  ```math
+  \begin{gathered}
+  a = (y_2 - y_1) \cdot (x_2 - x_1)^{-1} \bmod R, \qquad b = (y_1 - a \cdot x_1) \bmod R \\
+  \text{cheater} = \text{address}(\text{uint160}(b))
+  \end{gathered}
+  ```
+
+- **2-Hop Anonymous Chaining (`redeemChain`):**
   1. Forwarder Bob registers an identity leaf in the same epoch's Identity Merkle Tree (reusing `mint.circom` / `MintVerifier`):
-     $$\text{idCommit} = \text{Poseidon}_3(\text{idSecret}, \text{idSalt}, b_1), \qquad b_1 = \text{uint160}(\text{address}_{\text{Bob}})$$
-  2. To receive a forwardable Hop-0 check offline, Bob samples ephemeral secrets $(\text{hopSalt}, a_1)$ and hands Alice a one-time commitment and nonce:
-     $$\text{hopCommit} = \text{Poseidon}_3(\text{hopSalt}, a_1, b_1)$$
-  3. **Hop 0 (`spend.circom`)**: Alice evaluates her line on a domain-separated challenge bound to `hopCommit`:
-     $$x_0 = \text{keccak256}(\text{abi.encodePacked}(\texttt{"HOP0"}, \text{hopCommit}, \text{nonce}_0)) \bmod R, \qquad y_0 = a \cdot x_0 + b \pmod R$$
-  4. **Hop 1 (`hop.circom`)**: When forwarding to Charlie `(recipient, nonce1)`, Bob proves `idCommit` inclusion in `idRoot`, consistency of `hopCommit` with the same $b_1$, and evaluates his one-time line:
-     $$x_1 = \text{keccak256}(\text{abi.encodePacked}(\text{recipient}, \text{nonce}_1)) \bmod R, \qquad y_1 = a_1 \cdot x_1 + b_1 \pmod R$$
+
+     ```math
+     \text{idCommit} = \text{Poseidon}_3(\text{idSecret}, \text{idSalt}, b_1), \qquad b_1 = \text{uint160}(\text{address}_{\text{Bob}})
+     ```
+
+  2. To receive a forwardable Hop-0 check offline, Bob samples ephemeral secrets $`(\text{hopSalt}, a_1)`$ and hands Alice a one-time commitment and nonce: $`\text{hopCommit} = \text{Poseidon}_3(\text{hopSalt}, a_1, b_1)`$
+  3. **Hop 0 (`spend.circom`):** Alice evaluates her line on a domain-separated challenge bound to `hopCommit`:
+
+     ```math
+     x_0 = \text{keccak256}(\text{abi.encodePacked}(\text{"HOP0"}, \text{hopCommit}, \text{nonce}_0)) \bmod R, \qquad y_0 = a \cdot x_0 + b \pmod{R}
+     ```
+
+  4. **Hop 1 (`hop.circom`):** When forwarding to Charlie (`(recipient, nonce1)`), Bob proves `idCommit` inclusion in `idRoot`, consistency of `hopCommit` with the same $`b_1`$, and evaluates his one-time line:
+
+     ```math
+     x_1 = \text{keccak256}(\text{abi.encodePacked}(\text{recipient}, \text{nonce}_1)) \bmod R, \qquad y_1 = a_1 \cdot x_1 + b_1 \pmod{R}
+     ```
 
 ### 2. ZK Circuit Summary
 
