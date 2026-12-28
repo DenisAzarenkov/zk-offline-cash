@@ -609,17 +609,27 @@ export async function syncTreeLeavesFromChain() {
 
 export async function syncKnownRootsFromChain() {
   const contract = getOfflineCashReadContract();
-  const events = await queryFilterChunked(
-    contract,
-    contract.filters.NoteMinted()
-  );
+  const [events, deployTimeBn, epochDurationBn, claimWindowBn] =
+    await Promise.all([
+      queryFilterChunked(contract, contract.filters.NoteMinted()),
+      contract.deployTime(),
+      contract.EPOCH_DURATION(),
+      contract.CLAIM_WINDOW(),
+    ]);
+
+  const deployTime = Number(deployTimeBn);
+  const epochDuration = Number(epochDurationBn);
+  const claimWindow = Number(claimWindowBn);
 
   const rootsMap = new Map();
   for (const ev of events) {
     const root = ev.args.newRoot.toString();
+    const epoch = Number(ev.args.epoch);
+    const expiresAt = deployTime + (epoch + 1) * epochDuration + claimWindow;
     rootsMap.set(root, {
       root,
-      epoch: Number(ev.args.epoch),
+      epoch,
+      expiresAt,
       leafIndex: Number(ev.args.leafIndex),
       blockNumber: ev.blockNumber,
       txHash: ev.transactionHash,
@@ -668,17 +678,27 @@ export async function syncIdTreeLeavesFromChain() {
 
 export async function syncKnownIdRootsFromChain() {
   const contract = getOfflineCashReadContract();
-  const events = await queryFilterChunked(
-    contract,
-    contract.filters.IdentityRegistered()
-  );
+  const [events, deployTimeBn, epochDurationBn, claimWindowBn] =
+    await Promise.all([
+      queryFilterChunked(contract, contract.filters.IdentityRegistered()),
+      contract.deployTime(),
+      contract.EPOCH_DURATION(),
+      contract.CLAIM_WINDOW(),
+    ]);
+
+  const deployTime = Number(deployTimeBn);
+  const epochDuration = Number(epochDurationBn);
+  const claimWindow = Number(claimWindowBn);
 
   const rootsMap = new Map();
   for (const ev of events) {
     const root = ev.args.newIdRoot.toString();
+    const epoch = Number(ev.args.epoch);
+    const expiresAt = deployTime + (epoch + 1) * epochDuration + claimWindow;
     rootsMap.set(root, {
       root,
-      epoch: Number(ev.args.epoch),
+      epoch,
+      expiresAt,
       leafIndex: Number(ev.args.leafIndex),
       blockNumber: ev.blockNumber,
       txHash: ev.transactionHash,

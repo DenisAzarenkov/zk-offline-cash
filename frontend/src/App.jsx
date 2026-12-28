@@ -14,23 +14,29 @@ import {
 } from "./lib/rpc";
 import {
   clearNetworkLocalData,
+  loadAcceptedChecks,
   loadAliceNotes,
   loadBobHop0Inbox,
   loadBobHopChallenges,
   loadBobIdentity,
   loadChallenges,
+  loadEpochParams,
   loadIdTreeLeaves,
   loadKnownIdRoots,
   loadKnownRoots,
+  loadSeenNullifiers,
   loadTreeLeaves,
+  saveAcceptedChecks,
   saveAliceNotes,
   saveBobHop0Inbox,
   saveBobHopChallenges,
   saveBobIdentity,
   saveChallenges,
+  saveEpochParams,
   saveIdTreeLeaves,
   saveKnownIdRoots,
   saveKnownRoots,
+  saveSeenNullifiers,
   saveTreeLeaves,
 } from "./lib/storage";
 import { initTestnetWallet } from "./lib/wallet";
@@ -111,6 +117,13 @@ export default function App() {
   const [bobHop0Inbox, setBobHop0Inbox] = useState(() =>
     loadBobHop0Inbox(netKey)
   );
+  const [epochParams, setEpochParams] = useState(() => loadEpochParams(netKey));
+  const [acceptedChecks, setAcceptedChecks] = useState(() =>
+    loadAcceptedChecks(netKey)
+  );
+  const [seenNullifiers, setSeenNullifiers] = useState(() =>
+    loadSeenNullifiers(netKey)
+  );
 
   const offlineMode = rpcStats.offlineMode;
 
@@ -137,6 +150,9 @@ export default function App() {
     setIdTreeLeavesCache(loadIdTreeLeaves(targetNet));
     setBobHopChallenges(loadBobHopChallenges(targetNet));
     setBobHop0Inbox(loadBobHop0Inbox(targetNet));
+    setEpochParams(loadEpochParams(targetNet));
+    setAcceptedChecks(loadAcceptedChecks(targetNet));
+    setSeenNullifiers(loadSeenNullifiers(targetNet));
   }, []);
 
   const refreshAllBalances = useCallback(async () => {
@@ -158,6 +174,18 @@ export default function App() {
 
       const ep = await fetchEpochInfo();
       setEpochInfo(ep);
+      const nextEpochParams = {
+        deployTime: ep.deployTime,
+        epochDuration: ep.epochDuration,
+        claimWindow: ep.claimWindow,
+        withdrawDelay: ep.withdrawDelay,
+        noteValueEth: ep.noteValueEth,
+        blockTimestamp: ep.blockTimestamp,
+        syncedAtLocalSec: Math.floor(Date.now() / 1000),
+        syncedAt: new Date().toISOString(),
+      };
+      setEpochParams(nextEpochParams);
+      saveEpochParams(cfg.key, nextEpochParams);
 
       if (cfg.isLocalhost) {
         const [aliceBal, bobBal, charlieBal, daveBal, graph] =
@@ -311,6 +339,47 @@ export default function App() {
     saveBobHop0Inbox(netKey, list);
   }
 
+  const handleEpochParamsChange = useCallback(
+    (nextParams) => {
+      setEpochParams(nextParams);
+      saveEpochParams(netKey, nextParams);
+    },
+    [netKey]
+  );
+
+  const handleAcceptedChecksChange = useCallback(
+    (updater) => {
+      setAcceptedChecks((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        saveAcceptedChecks(netKey, next);
+        return next;
+      });
+    },
+    [netKey]
+  );
+
+  const handleSeenNullifiersChange = useCallback(
+    (updater) => {
+      setSeenNullifiers((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        saveSeenNullifiers(netKey, next);
+        return next;
+      });
+    },
+    [netKey]
+  );
+
+  function countPendingChecks(tabId, addr) {
+    if (!addr) return 0;
+    const lower = addr.toLowerCase();
+    return acceptedChecks.filter(
+      (item) =>
+        item.status === "pending" &&
+        item.recipient?.toLowerCase() === lower &&
+        (!isLocalhost || item.tabId === tabId)
+    ).length;
+  }
+
   function handleResetLocalStorage() {
     clearNetworkLocalData(netKey);
     reloadLocalStateForNetwork(netKey);
@@ -318,6 +387,32 @@ export default function App() {
 
   const slashCount = trustGraphState?.slashSteps?.length || 0;
   const pwaAllCached = pwaStatus.readyForAirplane && wasmReady === "ready";
+  const bobPendingCount = countPendingChecks(
+    "bob",
+    isLocalhost ? ACCOUNTS.bob.address : selfTestnetAccount.address
+  );
+  const charliePendingCount = countPendingChecks(
+    "charlie",
+    isLocalhost ? ACCOUNTS.charlie.address : selfTestnetAccount.address
+  );
+  const davePendingCount = isLocalhost
+    ? countPendingChecks("dave", ACCOUNTS.dave.address)
+    : 0;
+
+  const cachedOfflineEpochSummary = useMemo(() => {
+    if (epochInfo || !epochParams) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const estEpoch = Math.max(
+      0,
+      Math.floor((nowSec - epochParams.deployTime) / epochParams.epochDuration)
+    );
+    const estEndsAt =
+      epochParams.deployTime + (estEpoch + 1) * epochParams.epochDuration;
+    return {
+      currentEpoch: estEpoch,
+      secondsLeftInEpoch: Math.max(0, estEndsAt - nowSec),
+    };
+  }, [epochInfo, epochParams]);
 
   return (
     <div className="app-shell">
@@ -451,22 +546,36 @@ export default function App() {
         <div className="epoch-bar">
           <div className="epoch-info mono">
             <span className="pill pill-zk">
-              EPOCH #{epochInfo ? epochInfo.currentEpoch : "—"}
+              EPOCH #
+              {epochInfo
+                ? epochInfo.currentEpoch
+                : cachedOfflineEpochSummary
+                ? `${cachedOfflineEpochSummary.currentEpoch} (cached)`
+                : "—"}
             </span>
             <span>
               Ends in:{" "}
               <strong>
                 {epochInfo
                   ? formatDurationSec(epochInfo.secondsLeftInEpoch)
+                  : cachedOfflineEpochSummary
+                  ? formatDurationSec(
+                      cachedOfflineEpochSummary.secondsLeftInEpoch
+                    )
                   : "—"}
               </strong>
             </span>
             <span className="sep">|</span>
             <span className="muted">
-              {isLocalhost ? "EVM time: " : "Chain time: "}
               {epochInfo
-                ? new Date(epochInfo.blockTimestamp * 1000).toLocaleString()
-                : "—"}
+                ? `${isLocalhost ? "EVM time: " : "Chain time: "}${new Date(
+                    epochInfo.blockTimestamp * 1000
+                  ).toLocaleString()}`
+                : epochParams
+                ? `Local clock (cached params synced ${new Date(
+                    epochParams.syncedAt
+                  ).toLocaleTimeString()})`
+                : "Epoch params not cached yet"}
             </span>
           </div>
 
@@ -539,6 +648,11 @@ export default function App() {
           >
             <span className="role-name">
               {isLocalhost ? "Bob" : "Forwarder"}
+              {bobPendingCount > 0 && (
+                <span className="pill pill-zk" style={{ marginLeft: 6 }}>
+                  {bobPendingCount} saved
+                </span>
+              )}
             </span>
             <span className="role-desc">Receive / Forward Hop 1</span>
           </button>
@@ -550,6 +664,11 @@ export default function App() {
           >
             <span className="role-name">
               {isLocalhost ? "Charlie" : "Recipient"}
+              {charliePendingCount > 0 && (
+                <span className="pill pill-zk" style={{ marginLeft: 6 }}>
+                  {charliePendingCount} saved
+                </span>
+              )}
             </span>
             <span className="role-desc">Challenge, WASM verify, redeem</span>
           </button>
@@ -560,7 +679,14 @@ export default function App() {
               className={`role-tab ${activeTab === "dave" ? "role-tab-active" : ""}`}
               onClick={() => setActiveTab("dave")}
             >
-              <span className="role-name">Dave</span>
+              <span className="role-name">
+                Dave
+                {davePendingCount > 0 && (
+                  <span className="pill pill-zk" style={{ marginLeft: 6 }}>
+                    {davePendingCount} saved
+                  </span>
+                )}
+              </span>
               <span className="role-desc">Recipient #3 · Fork / Cascade</span>
             </button>
           )}
@@ -603,10 +729,13 @@ export default function App() {
         <div style={{ display: activeTab === "bob" ? "block" : "none" }}>
           <RecipientTab
             key={`bob-${netKey}`}
+            tabId="bob"
             account={isLocalhost ? ACCOUNTS.bob : selfTestnetAccount}
             networkConfig={networkConfig}
             offlineMode={offlineMode}
             epochInfo={epochInfo}
+            epochParams={epochParams}
+            onEpochParamsChange={handleEpochParamsChange}
             balances={isLocalhost ? balances.bob : balances.self}
             onRefreshBalances={refreshAllBalances}
             knownRootsCache={knownRootsCache}
@@ -615,6 +744,10 @@ export default function App() {
             onKnownIdRootsChange={handleKnownIdRootsChange}
             activeChallenge={challenges.bob || null}
             onChallengeCreated={(ch) => handleChallengeCreated("bob", ch)}
+            acceptedChecks={acceptedChecks}
+            onAcceptedChecksChange={handleAcceptedChecksChange}
+            seenNullifiers={seenNullifiers}
+            onSeenNullifiersChange={handleSeenNullifiersChange}
             enableForwarder={true}
             bobIdentity={bobIdentity}
             onBobIdentityChange={handleBobIdentityChange}
@@ -630,10 +763,13 @@ export default function App() {
         <div style={{ display: activeTab === "charlie" ? "block" : "none" }}>
           <RecipientTab
             key={`charlie-${netKey}`}
+            tabId="charlie"
             account={isLocalhost ? ACCOUNTS.charlie : selfTestnetAccount}
             networkConfig={networkConfig}
             offlineMode={offlineMode}
             epochInfo={epochInfo}
+            epochParams={epochParams}
+            onEpochParamsChange={handleEpochParamsChange}
             balances={isLocalhost ? balances.charlie : balances.self}
             onRefreshBalances={refreshAllBalances}
             knownRootsCache={knownRootsCache}
@@ -642,16 +778,24 @@ export default function App() {
             onKnownIdRootsChange={handleKnownIdRootsChange}
             activeChallenge={challenges.charlie || null}
             onChallengeCreated={(ch) => handleChallengeCreated("charlie", ch)}
+            acceptedChecks={acceptedChecks}
+            onAcceptedChecksChange={handleAcceptedChecksChange}
+            seenNullifiers={seenNullifiers}
+            onSeenNullifiersChange={handleSeenNullifiersChange}
           />
         </div>
 
         {isLocalhost && (
           <div style={{ display: activeTab === "dave" ? "block" : "none" }}>
             <RecipientTab
+              key={`dave-${netKey}`}
+              tabId="dave"
               account={ACCOUNTS.dave}
               networkConfig={networkConfig}
               offlineMode={offlineMode}
               epochInfo={epochInfo}
+              epochParams={epochParams}
+              onEpochParamsChange={handleEpochParamsChange}
               balances={balances.dave}
               onRefreshBalances={refreshAllBalances}
               knownRootsCache={knownRootsCache}
@@ -660,6 +804,10 @@ export default function App() {
               onKnownIdRootsChange={handleKnownIdRootsChange}
               activeChallenge={challenges.dave || null}
               onChallengeCreated={(ch) => handleChallengeCreated("dave", ch)}
+              acceptedChecks={acceptedChecks}
+              onAcceptedChecksChange={handleAcceptedChecksChange}
+              seenNullifiers={seenNullifiers}
+              onSeenNullifiersChange={handleSeenNullifiersChange}
             />
           </div>
         )}

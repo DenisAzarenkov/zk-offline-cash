@@ -7,6 +7,7 @@ import {
   shortHex,
 } from "../lib/constants";
 import {
+  fetchEpochInfo,
   formatTxError,
   getOfflineCashSignerContract,
   syncIdTreeLeavesFromChain,
@@ -28,15 +29,24 @@ import QrDisplay from "./QrDisplay";
 import QrScannerModal from "./QrScannerModal";
 import TxLink from "./TxLink";
 
+function formatUnixSec(unixSec) {
+  if (!Number.isFinite(Number(unixSec))) return "unknown";
+  return new Date(Number(unixSec) * 1000).toLocaleString();
+}
+
 export default function BobForwarderPanel({
   account,
   networkConfig,
   offlineMode,
   epochInfo,
+  epochParams = null,
+  onEpochParamsChange = null,
   balances,
   onRefreshBalances,
   knownRootsCache,
   onKnownRootsChange,
+  seenNullifiers = {},
+  onSeenNullifiersChange = null,
   bobIdentity,
   onBobIdentityChange,
   idTreeLeavesCache,
@@ -46,7 +56,15 @@ export default function BobForwarderPanel({
   hop0Inbox,
   onHop0InboxChange,
 }) {
-  const noteValueEth = epochInfo?.noteValueEth || networkConfig.noteValueEth;
+  const noteValueEth =
+    epochInfo?.noteValueEth ||
+    epochParams?.noteValueEth ||
+    networkConfig.noteValueEth;
+  const ownerNullifierKey = account.address.toLowerCase();
+  const mySeenNullifiers = useMemo(
+    () => seenNullifiers?.[ownerNullifierKey] || [],
+    [seenNullifiers, ownerNullifierKey]
+  );
 
   const [busyOnline, setBusyOnline] = useState("");
   const [onlineMsg, setOnlineMsg] = useState(null);
@@ -173,19 +191,33 @@ export default function BobForwarderPanel({
         }
       }
 
-      const [idTreeRes, noteRoots] = await Promise.all([
+      const [idTreeRes, noteRoots, ep] = await Promise.all([
         syncIdTreeLeavesFromChain(),
         syncKnownRootsFromChain(),
+        fetchEpochInfo(),
       ]);
 
+      const now = new Date().toISOString();
       onIdTreeLeavesChange({
-        syncedAt: new Date().toISOString(),
+        syncedAt: now,
         byEpoch: idTreeRes.byEpoch,
       });
       onKnownRootsChange({
-        syncedAt: new Date().toISOString(),
+        syncedAt: now,
         roots: noteRoots,
       });
+      if (onEpochParamsChange && ep) {
+        onEpochParamsChange({
+          deployTime: ep.deployTime,
+          epochDuration: ep.epochDuration,
+          claimWindow: ep.claimWindow,
+          withdrawDelay: ep.withdrawDelay,
+          noteValueEth: ep.noteValueEth,
+          blockTimestamp: ep.blockTimestamp,
+          syncedAtLocalSec: Math.floor(Date.now() / 1000),
+          syncedAt: now,
+        });
+      }
 
       const epochIdLeaves = idTreeRes.byEpoch[regEpoch] || [];
       const resolvedLeafIndex =
@@ -223,18 +255,32 @@ export default function BobForwarderPanel({
     setBusyOnline("sync");
     setOnlineMsg(null);
     try {
-      const [idTreeRes, noteRoots] = await Promise.all([
+      const [idTreeRes, noteRoots, ep] = await Promise.all([
         syncIdTreeLeavesFromChain(),
         syncKnownRootsFromChain(),
+        fetchEpochInfo(),
       ]);
+      const now = new Date().toISOString();
       onIdTreeLeavesChange({
-        syncedAt: new Date().toISOString(),
+        syncedAt: now,
         byEpoch: idTreeRes.byEpoch,
       });
       onKnownRootsChange({
-        syncedAt: new Date().toISOString(),
+        syncedAt: now,
         roots: noteRoots,
       });
+      if (onEpochParamsChange && ep) {
+        onEpochParamsChange({
+          deployTime: ep.deployTime,
+          epochDuration: ep.epochDuration,
+          claimWindow: ep.claimWindow,
+          withdrawDelay: ep.withdrawDelay,
+          noteValueEth: ep.noteValueEth,
+          blockTimestamp: ep.blockTimestamp,
+          syncedAtLocalSec: Math.floor(Date.now() / 1000),
+          syncedAt: now,
+        });
+      }
       setOnlineMsg({
         type: "success",
         text: `Synced: ${idTreeRes.totalCount} identity leaves across epochs (Epoch #${currentEpoch}: ${idTreeRes.byEpoch[currentEpoch]?.length || 0}) and ${noteRoots.length} note roots.`,
@@ -295,10 +341,14 @@ export default function BobForwarderPanel({
         check: obj,
         knownHopChallenges: hopChallenges,
         cachedRoots: knownRootsCache.roots || [],
+        epochParams,
+        seenNullifiers: mySeenNullifiers,
+        isLocalhost: networkConfig.isLocalhost,
       });
       setHop0VerifyRes(res);
 
       if (res.allPassed && res.matchedChallenge) {
+        const receivedAt = new Date().toISOString();
         const entryId = `${res.nullifier}:${res.hopCommit}`;
         const exists = hop0Inbox.some((it) => it.id === entryId);
         if (!exists) {
@@ -313,7 +363,9 @@ export default function BobForwarderPanel({
               proof: obj.proof,
             },
             hopSecret: res.matchedChallenge,
-            receivedAt: new Date().toISOString(),
+            epoch: res.epoch,
+            expiresAt: res.expiresAt,
+            receivedAt,
             verifyMs: res.verifyMs,
             forwards: [],
           };
@@ -322,6 +374,28 @@ export default function BobForwarderPanel({
           setSelectedInboxKey(newEntry.id);
         } else {
           setSelectedInboxKey(entryId);
+        }
+
+        if (onSeenNullifiersChange) {
+          const nullifierRecord = {
+            nullifier: res.nullifier,
+            kind: "hop0",
+            challenge: res.x0,
+            hopCommit: res.hopCommit,
+            hop1Nullifier: res.hop1Nullifier,
+            hop1Challenge: null,
+            nonce: res.nonce0,
+            nonce1: null,
+            recipient: account.address,
+            acceptedAt: receivedAt,
+          };
+          onSeenNullifiersChange((prev) => ({
+            ...(prev || {}),
+            [ownerNullifierKey]: [
+              nullifierRecord,
+              ...(prev?.[ownerNullifierKey] || []),
+            ],
+          }));
         }
       }
     } catch (err) {
@@ -652,11 +726,43 @@ export default function BobForwarderPanel({
               >
                 <strong>
                   {hop0VerifyRes.allPassed
-                    ? "✓ Hop-0 check valid and saved to inbox!"
+                    ? "✓ Hop-0 check valid and saved to localStorage!"
+                    : hop0VerifyRes.nullifierCheck?.status === "double_spend"
+                    ? "⚠ DOUBLE-SPEND ATTEMPT DETECTED ON THE SPOT!"
+                    : hop0VerifyRes.nullifierCheck?.status === "replay"
+                    ? "✕ DUPLICATE HOP-0 CHECK REJECTED (REPLAY)"
+                    : hop0VerifyRes.isExpired
+                    ? "✕ EXPIRED HOP-0 CHECK REJECTED"
                     : "✕ Hop-0 check verification failed"}
                 </strong>
                 <span className="pill pill-zk">{hop0VerifyRes.verifyMs} ms</span>
               </div>
+
+              {hop0VerifyRes.nullifierCheck?.status === "double_spend" && (
+                <div className="alert alert-danger" style={{ margin: "10px 14px 0" }}>
+                  <strong>On-the-spot Double-Spend Alert:</strong>{" "}
+                  {hop0VerifyRes.nullifierCheck.message}
+                </div>
+              )}
+
+              {hop0VerifyRes.nullifierCheck?.status === "replay" && (
+                <div className="alert alert-warning" style={{ margin: "10px 14px 0" }}>
+                  <strong>Replay Rejected:</strong>{" "}
+                  {hop0VerifyRes.nullifierCheck.message}
+                </div>
+              )}
+
+              {hop0VerifyRes.isExpired && (
+                <div className="alert alert-danger" style={{ margin: "10px 14px 0" }}>
+                  <strong>Expired Hop-0 Check Rejected:</strong> Epoch #
+                  {hop0VerifyRes.epoch} expired at{" "}
+                  {formatUnixSec(hop0VerifyRes.expiresAt)}.{" "}
+                  <span className="small">
+                    (Offline expiry validation relies on your local device clock.)
+                  </span>
+                </div>
+              )}
+
               <ul className="checklist">
                 <li
                   className={
@@ -680,13 +786,50 @@ export default function BobForwarderPanel({
                 </li>
                 <li
                   className={
+                    hop0VerifyRes.notExpired ? "check-ok" : "check-fail"
+                  }
+                >
+                  <span>{hop0VerifyRes.notExpired ? "✓" : "✕"}</span>
+                  <div>
+                    <strong>
+                      3. Offline epoch expiry check{" "}
+                      <span className="muted small">(uses local device clock)</span>
+                    </strong>
+                    <div className="small muted mono">
+                      {!hop0VerifyRes.expiryKnown
+                        ? "Missing cached epoch params — sync roots online"
+                        : hop0VerifyRes.isExpired
+                        ? `EXPIRED at ${formatUnixSec(hop0VerifyRes.expiresAt)}`
+                        : `Valid until ${formatUnixSec(hop0VerifyRes.expiresAt)}`}
+                    </div>
+                  </div>
+                </li>
+                <li
+                  className={
+                    hop0VerifyRes.nullifierCheck?.ok ? "check-ok" : "check-fail"
+                  }
+                >
+                  <span>{hop0VerifyRes.nullifierCheck?.ok ? "✓" : "✕"}</span>
+                  <div>
+                    <strong>4. Local nullifier database</strong>
+                    <div className="small muted mono">
+                      {hop0VerifyRes.nullifierCheck?.ok
+                        ? `Fresh nullifier (${shortHex(hop0VerifyRes.nullifier, 10, 6)})`
+                        : hop0VerifyRes.nullifierCheck?.status === "double_spend"
+                        ? "DOUBLE-SPEND CONFLICT"
+                        : "REPLAY — already accepted locally"}
+                    </div>
+                  </div>
+                </li>
+                <li
+                  className={
                     hop0VerifyRes.proofValid ? "check-ok" : "check-fail"
                   }
                 >
                   <span>{hop0VerifyRes.proofValid ? "✓" : "✕"}</span>
                   <div>
                     <strong>
-                      3. SpendVerifier Groth16 ({hop0VerifyRes.verifyMs} ms · 0 RPC)
+                      5. SpendVerifier Groth16 ({hop0VerifyRes.verifyMs} ms · 0 RPC)
                     </strong>
                   </div>
                 </li>

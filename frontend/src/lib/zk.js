@@ -310,6 +310,211 @@ export async function generateHopProofInBrowser({
 }
 
 /**
+ * Computes offline epoch expiration status for a cached Merkle root entry using
+ * cached epoch parameters and the local device clock (Date.now()).
+ * Note: In localhost Hardhat sandbox mode, if EVM time was fast-forwarded via
+ * evm_increaseTime by > 1 hour ahead of wall time at sync, that offset is added.
+ */
+export function resolveRootExpiryInfo({
+  matchedRoot,
+  epochParams = null,
+  isLocalhost = false,
+  nowMs = Date.now(),
+}) {
+  const localNowSec = Math.floor(nowMs / 1000);
+  let effectiveNowSec = localNowSec;
+  if (
+    isLocalhost &&
+    epochParams &&
+    Number.isFinite(Number(epochParams.blockTimestamp)) &&
+    Number.isFinite(Number(epochParams.syncedAtLocalSec))
+  ) {
+    const offset =
+      Number(epochParams.blockTimestamp) - Number(epochParams.syncedAtLocalSec);
+    if (offset > 3600) {
+      effectiveNowSec = localNowSec + offset;
+    }
+  }
+
+  const epoch =
+    matchedRoot && matchedRoot.epoch !== undefined && matchedRoot.epoch !== null
+      ? Number(matchedRoot.epoch)
+      : null;
+
+  let expiresAt = null;
+  if (
+    matchedRoot &&
+    Number.isFinite(Number(matchedRoot.expiresAt)) &&
+    Number(matchedRoot.expiresAt) > 0
+  ) {
+    expiresAt = Number(matchedRoot.expiresAt);
+  } else if (
+    epoch !== null &&
+    epochParams &&
+    Number.isFinite(Number(epochParams.deployTime)) &&
+    Number.isFinite(Number(epochParams.epochDuration)) &&
+    Number.isFinite(Number(epochParams.claimWindow))
+  ) {
+    expiresAt =
+      Number(epochParams.deployTime) +
+      (epoch + 1) * Number(epochParams.epochDuration) +
+      Number(epochParams.claimWindow);
+  }
+
+  const expiryKnown = expiresAt !== null;
+  const isExpired = expiryKnown ? effectiveNowSec > expiresAt : false;
+  const notExpired = expiryKnown && !isExpired;
+  const secondsRemaining = expiryKnown
+    ? Math.max(0, expiresAt - effectiveNowSec)
+    : null;
+
+  return {
+    epoch,
+    expiresAt,
+    checkedAtSec: effectiveNowSec,
+    localNowSec,
+    expiryKnown,
+    isExpired,
+    notExpired,
+    secondsRemaining,
+  };
+}
+
+/**
+ * Checks an incoming offline check against the device's local database of already
+ * accepted nullifiers (stored in localStorage) to reject replays and flag
+ * on-the-spot double-spend attempts.
+ */
+export function checkLocalNullifierDb(seenRecords = [], incoming) {
+  const records = Array.isArray(seenRecords) ? seenRecords : [];
+  const sameNullifier = records.filter(
+    (r) => String(r.nullifier) === String(incoming.nullifier)
+  );
+
+  if (sameNullifier.length === 0) {
+    return {
+      status: "fresh",
+      ok: true,
+      subtype: null,
+      conflictRecord: null,
+      message: "Nullifier has not been accepted on this device before.",
+    };
+  }
+
+  if (incoming.kind === "direct") {
+    const exact = sameNullifier.find(
+      (r) =>
+        r.kind === "direct" &&
+        String(r.challenge) === String(incoming.challenge)
+    );
+    if (exact) {
+      return {
+        status: "replay",
+        ok: false,
+        subtype: "direct_replay",
+        conflictRecord: exact,
+        message:
+          "Duplicate check rejected (Replay): this exact check (same nullifier and challenge) was already accepted locally.",
+      };
+    }
+    return {
+      status: "double_spend",
+      ok: false,
+      subtype: "direct_double_spend",
+      conflictRecord: sameNullifier[0],
+      message:
+        "DOUBLE-SPEND ATTEMPT DETECTED ON THE SPOT: this note nullifier was already accepted locally under a different challenge! Do NOT accept this payment offline.",
+    };
+  }
+
+  if (incoming.kind === "chain") {
+    const exact = sameNullifier.find(
+      (r) =>
+        r.kind === "chain" &&
+        String(r.hop1Nullifier || "") === String(incoming.hop1Nullifier || "") &&
+        String(r.hop1Challenge || "") === String(incoming.hop1Challenge || "")
+    );
+    if (exact) {
+      return {
+        status: "replay",
+        ok: false,
+        subtype: "chain_replay",
+        conflictRecord: exact,
+        message:
+          "Duplicate 2-hop chain rejected (Replay): this exact chain check (same nullifier, hopCommit, and Hop-1 challenge) was already accepted locally.",
+      };
+    }
+
+    const hop1Conflict = sameNullifier.find(
+      (r) =>
+        r.hop1Nullifier &&
+        String(r.hop1Nullifier) === String(incoming.hop1Nullifier) &&
+        r.hop1Challenge &&
+        String(r.hop1Challenge) !== String(incoming.hop1Challenge)
+    );
+    if (hop1Conflict) {
+      return {
+        status: "double_spend",
+        ok: false,
+        subtype: "hop1_fork",
+        conflictRecord: hop1Conflict,
+        message:
+          "DOUBLE-SPEND ATTEMPT DETECTED ON THE SPOT (Hop-1 Double-Forward): this hop1Nullifier (nullifier + hopCommit) was already accepted locally with a different Hop-1 challenge!",
+      };
+    }
+
+    const hop0Conflict = sameNullifier.find(
+      (r) => String(r.challenge) !== String(incoming.challenge)
+    );
+    if (hop0Conflict) {
+      return {
+        status: "double_spend",
+        ok: false,
+        subtype: "hop0_fork",
+        conflictRecord: hop0Conflict,
+        message:
+          "DOUBLE-SPEND ATTEMPT DETECTED ON THE SPOT (Hop-0 Fork): this note nullifier was already accepted locally with a different Hop-0/direct challenge!",
+      };
+    }
+
+    return {
+      status: "replay",
+      ok: false,
+      subtype: "chain_hop0_replay",
+      conflictRecord: sameNullifier[0],
+      message:
+        "Duplicate check rejected (Replay): this note nullifier and Hop-0 challenge were already accepted locally on this device.",
+    };
+  }
+
+  // incoming.kind === "hop0"
+  const exact = sameNullifier.find(
+    (r) =>
+      String(r.challenge) === String(incoming.challenge) &&
+      String(r.hopCommit || "") === String(incoming.hopCommit || "")
+  );
+  if (exact) {
+    return {
+      status: "replay",
+      ok: false,
+      subtype: "hop0_replay",
+      conflictRecord: exact,
+      message:
+        "Duplicate Hop-0 check rejected (Replay): this exact Hop-0 check was already accepted locally.",
+    };
+  }
+
+  return {
+    status: "double_spend",
+    ok: false,
+    subtype: "hop0_double_spend",
+    conflictRecord: sameNullifier[0],
+    message:
+      "DOUBLE-SPEND ATTEMPT DETECTED ON THE SPOT: this note nullifier was already accepted locally under a different challenge!",
+  };
+}
+
+/**
  * Fully offline verification of a direct 1-hop check:
  * { root, nullifier, recipient, nonce, y, proof }
  */
@@ -318,6 +523,9 @@ export async function verifyCheckOffline({
   expectedRecipient,
   expectedNonce,
   cachedRoots,
+  epochParams = null,
+  seenNullifiers = [],
+  isLocalhost = false,
 }) {
   await preloadCircuitAssets();
   const snarkjs = getSnarkjs();
@@ -354,8 +562,20 @@ export async function verifyCheckOffline({
   const x = computeChallengeX(normalizedCheckRecipient, check.nonce);
   const xStr = x.toString();
 
-  const rootSet = new Set(cachedRoots.map((item) => String(item.root)));
-  const rootInCache = rootSet.has(rootStr);
+  const matchedRoot = (cachedRoots || []).find(
+    (item) => String(item.root) === rootStr
+  );
+  const rootInCache = Boolean(matchedRoot);
+  const expiry = resolveRootExpiryInfo({
+    matchedRoot,
+    epochParams,
+    isLocalhost,
+  });
+  const nullifierCheck = checkLocalNullifierDb(seenNullifiers, {
+    kind: "direct",
+    nullifier: nullifierStr,
+    challenge: xStr,
+  });
 
   const t0 = performance.now();
   let proofValid = false;
@@ -374,11 +594,24 @@ export async function verifyCheckOffline({
 
   return {
     kind: "direct",
-    allPassed: recipientMatch && nonceMatch && rootInCache && proofValid,
+    allPassed:
+      recipientMatch &&
+      nonceMatch &&
+      rootInCache &&
+      expiry.notExpired &&
+      nullifierCheck.ok &&
+      proofValid,
     recipientMatch,
     nonceMatch,
     hasExpectedNonce,
     rootInCache,
+    epoch: expiry.epoch,
+    expiresAt: expiry.expiresAt,
+    expiryKnown: expiry.expiryKnown,
+    isExpired: expiry.isExpired,
+    notExpired: expiry.notExpired,
+    checkedAtSec: expiry.checkedAtSec,
+    nullifierCheck,
     proofValid,
     verifyError,
     verifyMs,
@@ -399,6 +632,9 @@ export async function verifyHop0CheckOffline({
   check,
   knownHopChallenges,
   cachedRoots,
+  epochParams = null,
+  seenNullifiers = [],
+  isLocalhost = false,
 }) {
   await preloadCircuitAssets();
   const snarkjs = getSnarkjs();
@@ -419,6 +655,7 @@ export async function verifyHop0CheckOffline({
   const hopCommitStr = BigInt(check.hopCommit).toString();
   const nonce0Str = BigInt(check.nonce0).toString();
   const y0Str = BigInt(check.y0).toString();
+  const hop1Nullifier = `${nullifierStr}:${hopCommitStr}`;
 
   const matchedChallenge = (knownHopChallenges || []).find(
     (ch) =>
@@ -426,11 +663,26 @@ export async function verifyHop0CheckOffline({
   );
 
   const challengeMatch = Boolean(matchedChallenge);
-  const rootSet = new Set(cachedRoots.map((item) => String(item.root)));
-  const rootInCache = rootSet.has(rootStr);
+  const matchedRoot = (cachedRoots || []).find(
+    (item) => String(item.root) === rootStr
+  );
+  const rootInCache = Boolean(matchedRoot);
+  const expiry = resolveRootExpiryInfo({
+    matchedRoot,
+    epochParams,
+    isLocalhost,
+  });
 
   const x0 = computeHop0ChallengeX(hopCommitStr, nonce0Str);
   const x0Str = x0.toString();
+
+  const nullifierCheck = checkLocalNullifierDb(seenNullifiers, {
+    kind: "hop0",
+    nullifier: nullifierStr,
+    challenge: x0Str,
+    hopCommit: hopCommitStr,
+    hop1Nullifier,
+  });
 
   const t0 = performance.now();
   let proofValid = false;
@@ -448,10 +700,23 @@ export async function verifyHop0CheckOffline({
   const verifyMs = Math.round(performance.now() - t0);
 
   return {
-    allPassed: challengeMatch && rootInCache && proofValid,
+    allPassed:
+      challengeMatch &&
+      rootInCache &&
+      expiry.notExpired &&
+      nullifierCheck.ok &&
+      proofValid,
     challengeMatch,
     matchedChallenge: matchedChallenge || null,
     rootInCache,
+    epoch: expiry.epoch,
+    expiresAt: expiry.expiresAt,
+    expiryKnown: expiry.expiryKnown,
+    isExpired: expiry.isExpired,
+    notExpired: expiry.notExpired,
+    checkedAtSec: expiry.checkedAtSec,
+    hop1Nullifier,
+    nullifierCheck,
     proofValid,
     verifyError,
     verifyMs,
@@ -474,6 +739,9 @@ export async function verifyChainCheckOffline({
   expectedNonce,
   cachedRoots,
   cachedIdRoots,
+  epochParams = null,
+  seenNullifiers = [],
+  isLocalhost = false,
 }) {
   await preloadCircuitAssets();
   const snarkjs = getSnarkjs();
@@ -514,6 +782,7 @@ export async function verifyChainCheckOffline({
   const hopCommitStr = BigInt(hop0.hopCommit).toString();
   const nonce0Str = BigInt(hop0.nonce0).toString();
   const y0Str = BigInt(hop0.y0).toString();
+  const hop1Nullifier = `${nullifierStr}:${hopCommitStr}`;
 
   const idRootStr = BigInt(hop1.idRoot).toString();
   const nonce1Str = BigInt(hop1.nonce1).toString();
@@ -522,12 +791,46 @@ export async function verifyChainCheckOffline({
   const x0Str = computeHop0ChallengeX(hopCommitStr, nonce0Str).toString();
   const x1Str = computeChallengeX(normalizedCheckRecipient, nonce1Str).toString();
 
-  const rootInCache = new Set(cachedRoots.map((item) => String(item.root))).has(
-    rootStr
+  const matchedRoot = (cachedRoots || []).find(
+    (item) => String(item.root) === rootStr
   );
-  const idRootInCache = new Set(
-    cachedIdRoots.map((item) => String(item.root))
-  ).has(idRootStr);
+  const matchedIdRoot = (cachedIdRoots || []).find(
+    (item) => String(item.root) === idRootStr
+  );
+  const rootInCache = Boolean(matchedRoot);
+  const idRootInCache = Boolean(matchedIdRoot);
+
+  const noteExpiry = resolveRootExpiryInfo({
+    matchedRoot,
+    epochParams,
+    isLocalhost,
+  });
+  const idExpiry = resolveRootExpiryInfo({
+    matchedRoot: matchedIdRoot,
+    epochParams,
+    isLocalhost,
+  });
+
+  const epochMatch =
+    noteExpiry.epoch !== null &&
+    idExpiry.epoch !== null &&
+    noteExpiry.epoch === idExpiry.epoch;
+  const expiryKnown = noteExpiry.expiryKnown && idExpiry.expiryKnown;
+  const isExpired = noteExpiry.isExpired || idExpiry.isExpired;
+  const notExpired = noteExpiry.notExpired && idExpiry.notExpired;
+  const expiresAt =
+    noteExpiry.expiresAt !== null && idExpiry.expiresAt !== null
+      ? Math.min(noteExpiry.expiresAt, idExpiry.expiresAt)
+      : noteExpiry.expiresAt ?? idExpiry.expiresAt;
+
+  const nullifierCheck = checkLocalNullifierDb(seenNullifiers, {
+    kind: "chain",
+    nullifier: nullifierStr,
+    challenge: x0Str,
+    hopCommit: hopCommitStr,
+    hop1Nullifier,
+    hop1Challenge: x1Str,
+  });
 
   const t0 = performance.now();
   let hop0Valid = false;
@@ -566,6 +869,9 @@ export async function verifyChainCheckOffline({
       nonceMatch &&
       rootInCache &&
       idRootInCache &&
+      epochMatch &&
+      notExpired &&
+      nullifierCheck.ok &&
       hop0Valid &&
       hop1Valid,
     recipientMatch,
@@ -573,6 +879,18 @@ export async function verifyChainCheckOffline({
     hasExpectedNonce,
     rootInCache,
     idRootInCache,
+    noteEpoch: noteExpiry.epoch,
+    idEpoch: idExpiry.epoch,
+    epochMatch,
+    noteExpiresAt: noteExpiry.expiresAt,
+    idExpiresAt: idExpiry.expiresAt,
+    expiresAt,
+    expiryKnown,
+    isExpired,
+    notExpired,
+    checkedAtSec: noteExpiry.checkedAtSec,
+    hop1Nullifier,
+    nullifierCheck,
     hop0Valid,
     hop1Valid,
     hop0Error,

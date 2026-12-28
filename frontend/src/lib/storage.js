@@ -122,6 +122,30 @@ export function saveBobHop0Inbox(network, list) {
   safeWrite(netKey(network, "bob_hop0_inbox"), list);
 }
 
+export function loadEpochParams(network) {
+  return safeRead(netKey(network, "epoch_params"), null);
+}
+
+export function saveEpochParams(network, params) {
+  safeWrite(netKey(network, "epoch_params"), params);
+}
+
+export function loadAcceptedChecks(network) {
+  return safeRead(netKey(network, "accepted_checks"), []);
+}
+
+export function saveAcceptedChecks(network, list) {
+  safeWrite(netKey(network, "accepted_checks"), list);
+}
+
+export function loadSeenNullifiers(network) {
+  return safeRead(netKey(network, "seen_nullifiers"), {});
+}
+
+export function saveSeenNullifiers(network, map) {
+  safeWrite(netKey(network, "seen_nullifiers"), map);
+}
+
 export function clearNetworkLocalData(network) {
   const suffixes = [
     "alice_notes",
@@ -133,6 +157,9 @@ export function clearNetworkLocalData(network) {
     "known_id_roots",
     "bob_hop_challenges",
     "bob_hop0_inbox",
+    "epoch_params",
+    "accepted_checks",
+    "seen_nullifiers",
   ];
   suffixes.forEach((s) => localStorage.removeItem(netKey(network, s)));
 }

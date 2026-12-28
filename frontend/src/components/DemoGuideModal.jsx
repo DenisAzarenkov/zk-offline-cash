@@ -66,22 +66,37 @@ export default function DemoGuideModal({ onClose, onJumpToTab }) {
         <div className="guide-body">
           {tab === "how" ? (
             <div className="guide-section-list">
+              <div className="alert alert-danger" style={{ marginTop: 0 }}>
+                <strong>Research Prototype &amp; Economic Post-Mortem:</strong>{" "}
+                Unaudited — educational/testnet use only, do not deploy to
+                mainnet. Contains a documented critical self-double-spend &amp;
+                guarantor-draining exploit (<code>_handleMultiSpend</code>, see{" "}
+                <code>test/SelfDoubleSpendPoC.test.js</code>) and uses BN254
+                (flagged insecure against classical attacks by the Ethereum
+                Foundation on Dec 6, 2026). Slashing does{" "}
+                <strong>not</strong> guarantee victim compensation or economic
+                finality.
+              </div>
+
               <div className="guide-card">
                 <div className="guide-card-title">
                   <span className="pill pill-zk">1</span>
-                  <strong>The Line Trick: <code>y = a · x + b (mod R)</code></strong>
+                  <strong>The RLN Line Trick: <code>y = a · x + b (mod R)</code></strong>
                 </div>
                 <p>
-                  When Alice mints a note, she commits her Ethereum address{" "}
-                  <code>b</code> with a secret random slope <code>a</code> into an
-                  anonymous Poseidon Merkle tree. To pay offline, the recipient hands
-                  her a random challenge <code>x</code> and Alice returns one point{" "}
+                  Inspired by RLN (Rate Limiting Nullifier, EF PSE), Alice
+                  commits her Ethereum address <code>b</code> with a secret
+                  random slope <code>a</code> into an anonymous Poseidon Merkle
+                  tree. To pay offline, the recipient hands her a random
+                  challenge <code>x</code> and Alice returns one point{" "}
                   <code>(x, y)</code> plus a Groth16 proof.
                 </p>
                 <p className="muted small">
-                  <strong>One spend = anonymous</strong> (infinite lines pass through
-                  1 point). <strong>Two spends = caught</strong> (two points uniquely
-                  solve for <code>b</code> on-chain, unmasking and slashing Alice).
+                  <strong>One spend = anonymous</strong> (infinite lines pass
+                  through 1 point). <strong>Two spends = key recovery</strong>{" "}
+                  (two points solve for <code>b</code> on-chain, unmasking Alice
+                  and triggering slashing — though not preventing a Sybil
+                  self-double-spend).
                 </p>
               </div>
 
@@ -102,7 +117,7 @@ export default function DemoGuideModal({ onClose, onJumpToTab }) {
                   contract emits <code>ChainForkDetected(..., 0, Alice)</code> and
                   leaves Bob&apos;s bond intact. If Bob double-forwards, it emits{" "}
                   <code>ChainForkDetected(..., 1, Bob)</code>, slashes Bob, and keeps
-                  Alice 100% anonymous.
+                  Alice anonymous.
                 </p>
               </div>
 
@@ -114,28 +129,39 @@ export default function DemoGuideModal({ onClose, onJumpToTab }) {
                 <p>
                   Peers can vouch for each other on-chain (e.g., Frank vouches for
                   Eve, Eve vouches for Alice or Bob) to unlock note issuance without
-                  putting up 100% personal collateral. Cycle &amp; diamond checks
-                  prevent double-counting shared ETH bonds.
+                  putting up 100% personal collateral. Single-target cycle &amp;
+                  diamond checks prevent double-counting within one borrower&apos;s
+                  graph.
                 </p>
                 <p className="muted small">
-                  On a double-spend, slashing drains the cheater&apos;s own bond first
-                  (Depth 0), then cascades into Depth 1 and Depth 2 guarantors to make
-                  every victim whole.
+                  On a conflicting spend, slashing drains the cheater&apos;s own
+                  bond first (Depth 0), then cascades into Depth 1 and Depth 2
+                  guarantors toward the submitting recipient.{" "}
+                  <strong>Known flaw:</strong> because the contract cannot
+                  distinguish an honest merchant from a Sybil address, Alice can
+                  self-double-spend to drain her guarantors&apos; bonds first and
+                  leave honest victims with <code>0 ETH</code> shortfall.
                 </p>
               </div>
 
               <div className="guide-card">
                 <div className="guide-card-title">
                   <span className="pill pill-warn">4</span>
-                  <strong>7-Day Epochs &amp; 14-Day Asymmetric Timelocks</strong>
+                  <strong>Epochs, 14-Day Timelocks &amp; Offline Client Checks</strong>
                 </div>
                 <p>
                   Each epoch rotates fresh Note and Identity Merkle trees (7-day
-                  issuance + 7-day claim window = 14 days). Bond withdrawals and vouch
-                  reductions require a 14-day timelock: they shrink{" "}
-                  <em>available</em> minting capacity immediately, while keeping{" "}
-                  <strong>100% of full bonds and vouches slashable</strong> until the
-                  timelock expires.
+                  issuance + 7-day claim window = 14 days). Bond withdrawals and
+                  vouch reductions require a 14-day timelock against direct exit
+                  front-running (though bypassed by self-double-spending via{" "}
+                  <code>_handleMultiSpend</code>).
+                </p>
+                <p className="muted small">
+                  In the offline PWA, verified checks are persisted to{" "}
+                  <code>localStorage</code>, checked against cached epoch expiry
+                  (relying on the local device clock), and verified against a
+                  local <code>nullifier</code> database to block replays and
+                  flag on-the-spot double-spend attempts.
                 </p>
               </div>
             </div>
@@ -244,7 +270,7 @@ export default function DemoGuideModal({ onClose, onJumpToTab }) {
                 <div className="guide-card-header">
                   <div>
                     <span className="pill pill-warn">SCENARIO 3</span>
-                    <h4>Timelock Front-Running Defense (+15 Days)</h4>
+                    <h4>Timelock Mechanics (+15 Days · Passive Cheater Demo)</h4>
                   </div>
                   <button
                     type="button"
